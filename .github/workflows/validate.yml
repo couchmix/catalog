@@ -1,0 +1,41 @@
+name: Validate
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    if: github.repository == 'couchmix/catalog'
+    name: Review catalog changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # Never check out or execute the proposed tree.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          path: base
+      - name: Read the trusted launcher revision
+        id: launcher
+        run: |
+          revision=$(cat base/.github/launcher-revision)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: couchmix/couchmix-launcher
+          ref: ${{ steps.launcher.outputs.revision }}
+          persist-credentials: false
+          path: launcher
+      - name: Check proposed approvals against main
+        working-directory: base
+        env:
+          PYTHONPATH: ../launcher/console:../launcher/dev/catalog
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/check.py review
