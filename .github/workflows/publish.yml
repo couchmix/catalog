@@ -46,29 +46,17 @@ jobs:
           PYTHONPATH: ../launcher/console:../launcher/dev/catalog
         run: python3 -m unittest discover -s .github/scripts
       - name: Verify public metadata access before building
+        working-directory: source
         env:
-          GH_TOKEN: ${{ github.token }}
-          PYTHONPATH: launcher/console:launcher/dev/catalog
-        run: |
-          python3 - <<'PYTHON'
-          import os
-          from publish import Source
-          source = Source()
-          projects = ["couchmix/couchmix-launcher"]
-          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
-              projects.append("sindresorhus/is")
-          for project in projects:
-              node, ids = source.repository(project)
-              if not isinstance(node.get("fundingLinks"), list) or "sponsorsListing" not in node["owner"]:
-                  raise ValueError("Missing public funding metadata")
-              print(project, ids, len(node["fundingLinks"]), "funding links")
-          PYTHON
+          GH_TOKEN: ${{ secrets.CATALOG_PUBLIC_READ || github.token }}
+          PYTHONPATH: ../launcher/console:../launcher/dev/catalog
+        run: python3 .github/scripts/metadata.py
       - name: Build and read back the snapshot
         id: build
         working-directory: source
         env:
           PYTHONPATH: ../launcher/console:../launcher/dev/catalog
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.CATALOG_PUBLIC_READ || github.token }}
         run: |
           python3 .github/scripts/check.py generate
           echo "digest=$(sha256sum catalog-v1.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

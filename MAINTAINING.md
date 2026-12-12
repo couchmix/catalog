@@ -81,7 +81,12 @@ any fork run and test infrastructure changes separately.
    the workflow token against a public project outside Couchmix. Every
    run checks the launcher. If the token cannot read public metadata,
    investigate Actions permissions first. Use a narrowly scoped read
-   credential only on trusted builds if needed. Check the
+   public-read-only credential with no private access or write scopes in
+   the `CATALOG_PUBLIC_READ` Actions secret if needed. Only
+   the trusted publisher reads it. Fork validation uses the read-only
+   workflow token. If the API refuses Sponsors fields, the tools retry
+   without them, preserving independent funding links. The publisher
+   omits any destination it cannot verify. Check the
    job summary, scheduled and merge triggers, a fork PR, and the
    [public v1 snapshot](https://raw.githubusercontent.com/couchmix/catalog/published/catalog-v1.json)
    anonymously with the freshness check. A zero-game catalog is valid.

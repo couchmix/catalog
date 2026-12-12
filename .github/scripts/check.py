@@ -15,6 +15,7 @@ import traceback
 from library import catalog
 from runner import manifest
 import publish
+from metadata import ActionsSource
 
 
 GIT_API = "/repos/couchmix/catalog/git/"
@@ -101,9 +102,9 @@ def main(command):
     with contextlib.redirect_stderr(log):
         try:
             if command == "review":
-                review(publish.Source(), Path("repos"), os.environ["BASE_SHA"], revision)
+                review(ActionsSource(), Path("repos"), os.environ["BASE_SHA"], revision)
             elif command == "generate":
-                generate(publish.Source(), Path("repos"), Path("catalog-v1.json"))
+                generate(ActionsSource(), Path("repos"), Path("catalog-v1.json"))
             else:
                 raise ValueError("Unknown command")
         except Exception:

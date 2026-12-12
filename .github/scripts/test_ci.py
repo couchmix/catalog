@@ -12,6 +12,9 @@ from unittest.mock import Mock, patch
 
 import check
 import promote
+import metadata
+from metadata import ActionsSource
+from library import catalog
 
 
 BASE, MERGE, BLOB = "a" * 40, "b" * 40, "c" * 40
@@ -97,6 +100,72 @@ class Validation(unittest.TestCase):
         check.generate(self.source, self.repos, output)
         self.assertEqual(json.loads(output.read_bytes())["repos"], [])
         self.source.repository.assert_not_called()
+
+
+class Metadata(unittest.TestCase):
+    def setUp(self):
+        self.logs = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.source = ActionsSource()
+        self.core = {"fullDatabaseId": "13", "owner": {"databaseId": 22, "login": "alice"}}
+        self.link = {"platform": "CUSTOM", "url": "https://support.alice.example/tip"}
+        self.listing = {"hasSponsorsListing": True, "sponsorsListing": {
+            "isPublic": True, "url": "https://github.com/sponsors/alice"}}
+
+    def partial(self, *path, kind="FORBIDDEN"):
+        node = dict(self.core, fundingLinks=[self.link], owner=dict(self.core["owner"], **self.listing))
+        return json.dumps({"errors": [{"type": kind, "path": list(path), "message": "do not log this"}],
+                           "data": {"repository": node}})
+
+    def test_never_reuse_partial_data_or_infer_owner_sponsorship(self):
+        no_listing = self.partial("repository", "owner", "sponsorsListing")
+        no_links = self.partial("repository", "fundingLinks")
+        github = {"platform": "GITHUB", "url": "https://github.com/alice"}
+        for errors, node, expected in [([no_listing], dict(self.core, fundingLinks=[self.link]), self.link),
+                                       ([no_listing], dict(self.core, fundingLinks=[github]), None),
+                                       ([no_listing], dict(self.core, fundingLinks=[]), None),
+                                       ([no_listing, no_links], self.core, None)]:
+            self.source.read = Mock(side_effect=errors + [json.dumps({"data": {"repository": node}})])
+            result, ids = self.source.repository("alice/arcade")
+            self.assertEqual(ids, {"repo_id": 13, "owner_id": 22})
+            self.assertEqual(catalog.funding_for(result, self.fail), expected)
+            query = json.loads(self.source.read.call_args.kwargs["payload"])["query"]
+            self.assertNotIn("sponsorsListing", query)
+            self.assertEqual("fundingLinks" in query, len(errors) == 1)
+        self.assertIn("FORBIDDEN", self.logs.getvalue())
+        self.assertIn("sponsorsListing", self.logs.getvalue())
+        self.assertNotIn("do not log this", self.logs.getvalue())
+
+    def test_no_downgrade_on_transport_or_unrelated_errors(self):
+        for body in ("{", self.partial("repository", "fullDatabaseId"),
+                     self.partial("repository", kind="NOT_FOUND"),
+                     self.partial("repository", "fundingLinks", kind="RATE_LIMITED")):
+            self.source.read = Mock(return_value=body)
+            with self.assertRaises(ValueError):
+                self.source.repository("alice/arcade")
+            self.source.read.assert_called_once()
+        self.source.read = Mock(return_value=self.partial("repositoryOwner", "sponsorsListing"))
+        with self.assertRaises(ValueError):
+            self.source.sponsor("bob")
+        self.source.read.assert_called_once()
+
+    def test_probe(self):
+        out = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        source = self.enterContext(patch.object(metadata, "ActionsSource")).return_value
+        source.repository.return_value = ({"owner": self.listing, "fundingLinks": []}, {})
+        with patch.dict("os.environ", GITHUB_EVENT_NAME="schedule"):
+            metadata.probe()
+        source.repository.assert_called_once_with("couchmix/couchmix-launcher")
+        self.assertIn("confirmed: True", out.getvalue())
+        source.repository.reset_mock()
+        with patch.dict("os.environ", GITHUB_EVENT_NAME="workflow_dispatch"):
+            metadata.probe()
+        self.assertEqual(source.repository.call_count, 2)
+        source.repository.assert_called_with("sindresorhus/is")
+        source.repository.return_value = (self.core, {})
+        source.sponsor.side_effect = ValueError
+        with self.assertRaisesRegex(ValueError, "funding links"):
+            metadata.probe()
+        self.assertIn("confirmed: False", out.getvalue())
 
 
 class Promotion(unittest.TestCase):
