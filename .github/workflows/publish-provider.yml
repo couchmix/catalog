@@ -45,7 +45,7 @@ jobs:
           ref: ${{ steps.launcher.outputs.revision }}
           persist-credentials: false
           path: launcher
-      - name: Test the reviewed CI helpers offline
+      - name: Test this provider and the shared promotion logic offline
         working-directory: source
         env:
           PYTHONPATH: ../launcher/console:../launcher/dev/catalog

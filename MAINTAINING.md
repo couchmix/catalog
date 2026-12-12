@@ -64,7 +64,9 @@ python3 -m unittest discover -s "$LAUNCHER/dev/tests" -p test_itch_catalog.py
 python3 -m unittest discover -s "$LAUNCHER/console/tests" -p test_itch_directory.py
 ```
 
-These checks work offline. The launcher's contract tests use a fixture with
+These checks work offline. Leave `PROVIDER` unset to run both provider
+suites. The pin workflow tests use Bash and jq on Linux.
+The launcher's contract tests use a fixture with
 two listed games and an unlisted sibling. Keep fixture games out of both listing roots.
 
 For live validation use a signed-in GitHub CLI and the reviewed base's
@@ -81,8 +83,12 @@ python3 "$LAUNCHER/dev/catalog/publish_itch.py" itch --output /tmp/itch-v1.json
 ```
 
 To change the launcher pin, review the proposed commit and run the tests
-against it in both checkouts. Keep the full SHA in the pin file. Listing PRs use the
-base branch's current validator. GitHub takes the workflow definition
+against it in both checkouts. Keep the full lowercase SHA and one trailing
+newline in the pin file. On initial setup and pin changes, CI checks that
+the commit is on launcher `main` and contains both publishers. It reads
+Git metadata without executing the proposed revision. Run the offline
+suites to check the APIs work together. Listing PRs use the base branch's
+current validator. GitHub takes the workflow definition
 itself from the proposed merge. Inspect workflow changes before approving
 any fork run and test infrastructure changes separately.
 
@@ -95,7 +101,7 @@ any fork run and test infrastructure changes separately.
 2. Limit default Actions permissions to read, keep secrets out of PR jobs
    and require workflow approval for **all outside contributors**. Listing
    validation checks out only the base commit and pinned launcher. It reads
-   the proposed merge as Git tree metadata and bounded regular JSON blobs.
+   the proposed merge as Git tree metadata, the pin and bounded regular JSON blobs.
    Never execute submissions or visit funding URLs from validation.
 3. Require the **Catalog publication** status from GitHub Actions on
    creation and updates of `published` (integration ID `15368`,
@@ -134,7 +140,10 @@ Publish runs on pushes to `main`, every six hours and on manual dispatch.
 Two independent job chains produce
 [`catalog-v1.json`](https://raw.githubusercontent.com/couchmix/catalog/published/catalog-v1.json)
 and [`itch-v1.json`](https://raw.githubusercontent.com/couchmix/catalog/published/itch-v1.json).
-Each has a separate retry and concurrency group. Only the promotion jobs
+Each runs its own provider tests and the shared promotion tests, with a
+separate retry and concurrency group. A missing itch.io publisher fails
+the itch.io job and preserves its last snapshot. GitHub reviews and
+publication still work with the pre-itch launcher. Only the promotion jobs
 serialize writes to `published`. Each checks the current source, digest and
 increasing generation of its own file, preserves the sibling and retries
 bounded branch races. The first publication requires a confirmed missing
@@ -167,5 +176,7 @@ listings. Catalog payment trust lasts at most seven days from generation.
 Check the last **Publish** summary, workflow schedule, token access, source
 revision and branch permissions. A superseded run should yield to the
 current `main`. Revert a faulty approval or publisher pin via a reviewed
-pull request and regenerate from the corrected source. Rerun the anonymous
+pull request and regenerate from the corrected source. Pin changes must
+still support both providers. Returning to a pre-itch launcher requires
+rolling back the companion infrastructure too. Rerun the anonymous
 check. Never extend an old payment link by editing its timestamp.

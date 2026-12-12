@@ -13,16 +13,28 @@ import tempfile
 import time
 import traceback
 
-from library import catalog, itch, itch_catalog
+from library import catalog
 from runner import manifest
 import publish
-import publish_itch
 from metadata import ActionsSource, probe
 from promote import FILES
 
 
 GIT_API = "/repos/couchmix/catalog/git/"
 ROOTS = {"repos": r"[a-z0-9._-]{1,141}", "itch": r"[1-9][0-9]{0,18}"}
+
+
+def itch_tools():
+    # A missing itch publisher must never block GitHub reviews or withdrawals.
+    try:
+        import publish_itch
+        from library import itch, itch_catalog
+    except ImportError as exc:
+        raise RuntimeError(
+            "Cannot load the itch.io publisher. Check .github/launcher-revision "
+            "points to a merged launcher commit with itch.io support."
+        ) from exc
+    return publish_itch, itch, itch_catalog
 
 
 def tree(source, revision):
@@ -77,7 +89,11 @@ def review(source, directory, base, merge):
 
 
 def review_root(source, directory, root, after, listings):
-    publisher = publish if root == "repos" else publish_itch
+    if root == "repos":
+        publisher, public = publish, source
+    else:
+        publisher, itch, _ = itch_tools()
+        public = itch.Source()
     previous = publisher.approvals(directory)
     with tempfile.TemporaryDirectory() as temp:
         proposed = Path(temp)
@@ -93,7 +109,6 @@ def review_root(source, directory, root, after, listings):
             else:
                 content = (directory / name).read_bytes()
             (proposed / name).write_bytes(content)
-        public = source if root == "repos" else itch.Source()
         publisher.review_changes(public, publisher.approvals(proposed), previous)
 
 
@@ -120,6 +135,7 @@ def build(provider):
     if provider == "github":
         generate(ActionsSource(), Path("repos"), destination)
     elif provider == "itch":
+        publish_itch, itch, itch_catalog = itch_tools()
         raw = publish_itch.build(itch.Source(), publish_itch.approvals(Path("itch")))
         itch_catalog.read_snapshot(raw, int(time.time()))
         destination.write_bytes(raw)

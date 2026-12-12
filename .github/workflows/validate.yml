@@ -32,6 +32,44 @@ jobs:
           ref: ${{ steps.launcher.outputs.revision }}
           persist-credentials: false
           path: launcher
+      - name: Check the proposed launcher pin without executing it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          # Also check the first infrastructure PR, whose base validator predates itch.io.
+          invalid_pin() {
+            echo "::error::Use a regular .github/launcher-revision file with one lowercase 40-character SHA and a trailing newline."
+            exit 1
+          }
+          blob=$(gh api "repos/couchmix/catalog/git/trees/$GITHUB_SHA?recursive=1" |
+            jq -er 'select(.truncated == false) | .tree[] |
+              select(.path == ".github/launcher-revision" and .type == "blob" and
+                     .mode == "100644" and .size == 41) | .sha') || invalid_pin
+          [[ "$blob" =~ ^[0-9a-f]{40}$ ]] || invalid_pin
+          if [[ -f base/itch/.gitkeep && "$blob" == "$(git -C base rev-parse HEAD:.github/launcher-revision)" ]]; then
+            exit 0
+          fi
+          revision=$(gh api "repos/couchmix/catalog/git/blobs/$blob" |
+            jq -er --arg sha "$blob" 'select(.encoding == "base64" and .sha == $sha) |
+              .content | gsub("\n"; "") | @base64d | select(test("\\A[0-9a-f]{40}\\n\\z"))') || invalid_pin
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || invalid_pin
+          launcher=repos/couchmix/couchmix-launcher
+          gh api "$launcher/compare/$revision...main?per_page=1" |
+            jq -e --arg rev "$revision" '.base_commit.sha == $rev and
+              (.status == "identical" or .status == "ahead")' >/dev/null || {
+              echo "::error::Pin a launcher commit already on main."
+              exit 1
+            }
+          gh api "$launcher/git/trees/$revision?recursive=1" |
+            jq -e 'select(.truncated == false) |
+              [.tree[] | select(.type == "blob" and (.mode == "100644" or .mode == "100755")) | .path] as $files |
+              (["console/runner/manifest.py", "console/runner/oars.py",
+                "console/library/catalog.py", "dev/catalog/publish.py", "console/library/itch.py",
+                "console/library/itch_catalog.py", "dev/catalog/publish_itch.py"] - $files) == []' >/dev/null || {
+              echo "::error::The launcher pin must include both GitHub and itch.io publishers."
+              exit 1
+            }
       - name: Check proposed approvals against main
         working-directory: base
         env:

@@ -5,8 +5,10 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -39,6 +41,8 @@ def blob(approval):
     return json.dumps({"sha": BLOB, "encoding": "base64", "content": content}).encode()
 
 
+# Run shared tests in both jobs. Local discovery runs both providers by default.
+@unittest.skipIf(os.environ.get("PROVIDER") == "itch", "GitHub publishing job")
 class Validation(unittest.TestCase):
     def setUp(self):
         self.source = Mock()
@@ -53,7 +57,7 @@ class Validation(unittest.TestCase):
 
     def test_only_new_games_require_live_inspection(self):
         self.source.read.side_effect = [PARENTS, tree(), tree(ITEM), blob(APPROVAL)]
-        with patch.object(check.publish, "inspect") as inspect, patch.object(check.itch, "Source") as itch:
+        with patch.object(check.publish, "inspect") as inspect, patch.object(check, "itch_tools") as itch:
             check.review(self.source, self.root, BASE, MERGE)
             inspect.assert_called_once_with(self.source, APPROVAL, review=True)
             itch.assert_not_called()
@@ -112,7 +116,31 @@ class Validation(unittest.TestCase):
         self.assertEqual(json.loads(output.read_bytes())["repos"], [])
         self.source.repository.assert_not_called()
 
+    def test_pre_itch_launcher_can_still_publish_github_withdrawals(self):
+        missing = dict.fromkeys(("publish_itch", "library.itch", "library.itch_catalog"))
+        output = self.root / "output"
+        with contextlib.chdir(self.root), patch.dict(sys.modules, missing), \
+                patch.dict(os.environ, GITHUB_OUTPUT=str(output)):
+            (self.repos / "alice--arcade.json").write_text(json.dumps(APPROVAL))
+            self.source.read.side_effect = [PARENTS, tree(ITEM), tree(), PARENTS, tree(), tree(ITCH_ITEM)]
+            check.review(self.source, self.root, BASE, MERGE)
+            (self.repos / "alice--arcade.json").unlink()
+            sibling = Path("itch-v1.json")
+            sibling.write_bytes(b"previous")
+            check.build("github")
+            raw = Path("catalog-v1.json").read_bytes()
+            self.assertEqual(json.loads(raw)["repos"], [])
+            lines = f"filename=catalog-v1.json\ndigest={hashlib.sha256(raw).hexdigest()}\n"
+            self.assertEqual(output.read_text(), lines)
+            with self.assertRaisesRegex(RuntimeError, "launcher-revision"):
+                check.review(self.source, self.root, BASE, MERGE)
+            with self.assertRaisesRegex(RuntimeError, "launcher-revision"):
+                check.build("itch")
+            self.assertEqual(sibling.read_bytes(), b"previous")
+            self.assertEqual(output.read_text(), lines)
 
+
+@unittest.skipIf(os.environ.get("PROVIDER") == "itch", "GitHub publishing job")
 class Metadata(unittest.TestCase):
     def setUp(self):
         self.logs = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
@@ -206,17 +234,22 @@ class Metadata(unittest.TestCase):
             metadata.probe()
 
 
+@unittest.skipIf(os.environ.get("PROVIDER") == "github", "itch.io publishing job")
 class ItchValidation(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.enterContext(contextlib.chdir(self.root))
+        self.output = self.root / "output"
+        self.enterContext(patch.dict(os.environ, GITHUB_OUTPUT=str(self.output),
+                                     GITHUB_STEP_SUMMARY=str(self.root / "summary")))
         for directory in ("repos", "itch"):
             Path(directory).mkdir()
             Path(directory, ".gitkeep").touch()
         self.listing = Path(ITCH_ITEM["path"])
         self.source = Mock()
-        self.public = self.enterContext(patch.object(check.itch, "Source")).return_value
+        _, itch, _ = check.itch_tools()
+        self.public = self.enterContext(patch.object(itch, "Source")).return_value
         self.public.resolve.return_value = dict(ITCH, title="Star Hop", price="$4.99")
         self.public.channels.return_value = {"couchmix-web": "v1.0.0"}
         self.probe = self.enterContext(patch.object(check, "probe"))
@@ -268,17 +301,14 @@ class ItchValidation(unittest.TestCase):
             check.review(self.source, self.root, BASE, MERGE)
         self.assertFalse(self.public.mock_calls)
 
-    def test_empty_sets_skip_probes_and_emit_distinct_artifacts(self):
+    def test_empty_itch_catalog_skips_probes(self):
         self.probe.side_effect = TimeoutError
         self.public.resolve.side_effect = TimeoutError
-        for provider, key in (("github", "repos"), ("itch", "itch")):
-            output = self.root / f"{provider}-output"
-            with patch.dict("os.environ", GITHUB_OUTPUT=str(output), GITHUB_SHA=BASE, PROVIDER=provider):
-                self.assertEqual(check.main("generate"), 0)
-            filename = promote.FILES[provider]
-            raw = Path(filename).read_bytes()
-            self.assertEqual(json.loads(raw)[key], [])
-            self.assertEqual(output.read_text(), f"filename={filename}\ndigest={hashlib.sha256(raw).hexdigest()}\n")
+        with patch.dict(os.environ, GITHUB_SHA=BASE, PROVIDER="itch"):
+            self.assertEqual(check.main("generate"), 0)
+        raw = Path("itch-v1.json").read_bytes()
+        self.assertEqual(json.loads(raw)["itch"], [])
+        self.assertEqual(self.output.read_text(), f"filename=itch-v1.json\ndigest={hashlib.sha256(raw).hexdigest()}\n")
         self.probe.assert_not_called()
         self.assertFalse(self.public.mock_calls)
 
@@ -286,8 +316,6 @@ class ItchValidation(unittest.TestCase):
         self.listing.write_text(json.dumps(ITCH))
         Path(ITEM["path"]).write_text(json.dumps(APPROVAL))
         self.probe.side_effect = TimeoutError
-        with self.assertRaises(TimeoutError):
-            check.build("github")
         check.build("itch")
         file = Path("itch-v1.json")
         current = file.read_bytes()
@@ -297,9 +325,8 @@ class ItchValidation(unittest.TestCase):
         with self.assertRaises(ValueError):
             check.build("itch")
         self.assertEqual(current, file.read_bytes())
-        Path(ITEM["path"]).unlink()
-        check.build("github")
-        self.assertEqual(json.loads(Path("catalog-v1.json").read_bytes())["repos"], [])
+        self.assertFalse(Path("catalog-v1.json").exists())
+        self.probe.assert_not_called()
         self.listing.unlink()
         check.build("itch")
         self.assertEqual(json.loads(file.read_bytes())["itch"], [])
