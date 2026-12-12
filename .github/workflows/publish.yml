@@ -48,7 +48,7 @@ jobs:
       - name: Verify public metadata access before building
         working-directory: source
         env:
-          GH_TOKEN: ${{ secrets.CATALOG_PUBLIC_READ || github.token }}
+          GH_TOKEN: ${{ github.token }}
           PYTHONPATH: ../launcher/console:../launcher/dev/catalog
         run: python3 .github/scripts/metadata.py
       - name: Build and read back the snapshot
@@ -56,7 +56,7 @@ jobs:
         working-directory: source
         env:
           PYTHONPATH: ../launcher/console:../launcher/dev/catalog
-          GH_TOKEN: ${{ secrets.CATALOG_PUBLIC_READ || github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 .github/scripts/check.py generate
           echo "digest=$(sha256sum catalog-v1.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

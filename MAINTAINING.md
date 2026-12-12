@@ -7,7 +7,11 @@ repository with a valid manifest, a compatible published build and clear
 attribution. The **Review catalog changes** summary shows the change, original
 project URL, fork status, game titles, release tags, architectures and cover
 checks. Ask for missing artwork when practical. For support requests, inspect
-the funding candidates and chosen destination.
+the funding candidates and chosen destination. A GitHub Sponsors link
+points to the beneficiary named in the repository's funding links. Check
+that the page works and the named party is authorized to collect support.
+The workflow does not verify the Sponsors listing or infer a beneficiary
+from repository ownership.
 
 Check the project's history and upstream even when GitHub reports no fork.
 A copied project can live in an independent repository. For ports, verify
@@ -79,15 +83,13 @@ any fork run and test infrastructure changes separately.
    fast-forward. Never edit snapshots manually.
 4. Run **Publish** from `main` using Actions. The manual run also checks
    the workflow token against a public project outside Couchmix. Every
-   run checks the launcher. If the token cannot read public metadata,
-   investigate Actions permissions first. Use a narrowly scoped read
-   public-read-only credential with no private access or write scopes in
-   the `CATALOG_PUBLIC_READ` Actions secret if needed. Only
-   the trusted publisher reads it. Fork validation uses the read-only
-   workflow token. If the API refuses Sponsors fields, the tools retry
-   without them, preserving independent funding links. The publisher
-   omits any destination it cannot verify. Check the
-   job summary, scheduled and merge triggers, a fork PR, and the
+   run checks the launcher. Both validation and generation use the
+   built-in read-only workflow token. If the probe cannot read public
+   repository metadata or `fundingLinks`, publication stops. Check Actions
+   permissions and GitHub availability. For an individual game repository,
+   a denial limited to `fundingLinks` triggers one fresh query without that
+   field. The listing can still appear without support. Check the job
+   summary, scheduled and merge triggers, a fork PR, and the
    [public v1 snapshot](https://raw.githubusercontent.com/couchmix/catalog/published/catalog-v1.json)
    anonymously with the freshness check. A zero-game catalog is valid.
 
