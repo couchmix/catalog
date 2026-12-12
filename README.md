@@ -60,18 +60,22 @@ For supported games the publisher selects one eligible link per repository.
 Players see its domain beside a QR code and open it on their phone.
 
 Set funding options in your **game repository's** `.github/FUNDING.yml`.
-You can use a named platform such as `ko_fi: alice` or a custom HTTPS URL.
+Use a named platform such as `ko_fi: alice` or a custom HTTPS URL.
 
 ```yaml
 custom: ["https://support.alice.example/arcade?from=couchmix#tip"]
 ```
 
 Use the ASCII form of the hostname and keep links within the QR encoder's
-458 UTF-8 byte limit. Changing the
-destination requires no catalog edit or game update. The next successful
-publication and console refresh pick up changes. Removing `.github/FUNDING.yml`
-can reveal GitHub account defaults, and Couchmix can fall back to the repository owner's public
-Sponsors page when GitHub returns no funding links. See the
+458 UTF-8 byte limit. For GitHub Sponsors, set `github: alice` to direct
+players to `https://github.com/sponsors/alice`. Check that the page works
+before submitting. Couchmix does not verify the Sponsors page separately.
+
+Couchmix uses only the funding links GitHub returns for the repository.
+Removing `.github/FUNDING.yml` can reveal account defaults. If GitHub returns
+no eligible link, Couchmix hides the support button. Changing a destination
+requires no catalog edit or game update. The next successful publication
+and console refresh pick up changes. See the
 [funding guide](https://developer.couchmix.gg/docs/publish/discovery/#offer-developer-support).
 
 ## Withdraw support, delist or report a problem
