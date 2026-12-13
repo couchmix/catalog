@@ -24,8 +24,8 @@ class Pin(unittest.TestCase):
                 case "$2" in
                     */catalog/git/trees/*) cat tree ;;
                     */catalog/git/blobs/*) cat blob ;;
-                    */compare/*...main?per_page=1) cat comparison ;;
-                    */couchmix-launcher/git/trees/*) cat files ;;
+                    repos/couchmix/couchmix/compare/*...main?per_page=1) cat comparison ;;
+                    repos/couchmix/couchmix/git/trees/*) cat files ;;
                     *) return 1 ;;
                 esac
             }

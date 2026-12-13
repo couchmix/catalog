@@ -28,7 +28,7 @@ jobs:
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: couchmix/couchmix-launcher
+          repository: couchmix/couchmix
           ref: ${{ steps.launcher.outputs.revision }}
           persist-credentials: false
           path: launcher
@@ -54,7 +54,7 @@ jobs:
             jq -er --arg sha "$blob" 'select(.encoding == "base64" and .sha == $sha) |
               .content | gsub("\n"; "") | @base64d | select(test("\\A[0-9a-f]{40}\\n\\z"))') || invalid_pin
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || invalid_pin
-          launcher=repos/couchmix/couchmix-launcher
+          launcher=repos/couchmix/couchmix
           gh api "$launcher/compare/$revision...main?per_page=1" |
             jq -e --arg rev "$revision" '.base_commit.sha == $rev and
               (.status == "identical" or .status == "ahead")' >/dev/null || {

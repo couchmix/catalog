@@ -49,12 +49,12 @@ Removing a listing needs no live check.
 ## Local checks
 
 Use Python 3.11+ and a separate checkout of
-[`couchmix/couchmix-launcher`](https://github.com/couchmix/couchmix-launcher)
+[`couchmix/couchmix`](https://github.com/couchmix/couchmix)
 at the full revision recorded in `.github/launcher-revision`. Run these
 commands from this repository. Adjust `LAUNCHER` for the checkout location.
 
 ```sh
-export LAUNCHER=../couchmix-launcher
+export LAUNCHER=../couchmix
 export PYTHONPATH="$LAUNCHER/console:$LAUNCHER/dev/catalog"
 python3 "$LAUNCHER/dev/catalog/publish.py" repos
 python3 "$LAUNCHER/dev/catalog/publish_itch.py" itch
@@ -94,10 +94,18 @@ any fork run and test infrastructure changes separately.
 
 ## Repository settings and rollout
 
-1. Keep `main` as the default branch. Require pull requests, **Review
-   catalog changes**, an up-to-date branch and code owner approval. Dismiss
-   stale reviews. Grant write access to the maintainers named in
-   `.github/CODEOWNERS` and keep that file and workflows under review.
+1. Keep `main` as the default branch. The **Reviewed catalog changes**
+   ruleset requires a pull request, an up-to-date branch, a passing
+   **Review catalog changes** check and resolved conversations. It blocks
+   force pushes and deletion. Keep its bypass list empty.
+
+   The separate **Catalog code owner approval** ruleset requires one code
+   owner approval and dismisses stale reviews. While `@criccomini` is the
+   sole maintainer, that account can bypass approval when merging a pull
+   request. This applies to any PR the account merges, including outside
+   submissions. Review each submission before merging. Keep write access
+   limited to maintainers named in `.github/CODEOWNERS` and review changes
+   to that file and the workflows.
 2. Limit default Actions permissions to read, keep secrets out of PR jobs
    and require workflow approval for **all outside contributors**. Listing
    validation checks out only the base commit and pinned launcher. It reads

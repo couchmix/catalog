@@ -121,7 +121,7 @@ def generate(source, directory, destination):
     if rows and not repos:
         # All projects might genuinely have disappeared. Confirm both GitHub
         # transports still work before promoting that withdrawal.
-        project = "couchmix/couchmix-launcher"
+        project = "couchmix/couchmix"
         node, _ = source.repository(project)
         revision = node["defaultBranchRef"]["target"]["oid"]
         source.read(f"/{project}/{revision}/README.md", raw=True)

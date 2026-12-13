@@ -45,7 +45,7 @@ class ActionsSource(publish.Source):
 
 def probe():
     source = ActionsSource()
-    projects = ["couchmix/couchmix-launcher"]
+    projects = ["couchmix/couchmix"]
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
         projects.append("sindresorhus/is")
     for project in projects:

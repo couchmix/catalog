@@ -219,7 +219,7 @@ class Metadata(unittest.TestCase):
         source.repository.return_value = ({"fundingLinks": []}, {})
         with patch.dict("os.environ", GITHUB_EVENT_NAME="schedule"):
             metadata.probe()
-        source.repository.assert_called_once_with("couchmix/couchmix-launcher")
+        source.repository.assert_called_once_with("couchmix/couchmix")
         self.assertIn("0 funding links", out.getvalue())
         source.repository.reset_mock()
         github = {"platform": "GITHUB", "url": "https://github.com/bob"}
