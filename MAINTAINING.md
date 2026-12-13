@@ -49,12 +49,12 @@ Removing a listing needs no live check.
 ## Local checks
 
 Use Python 3.11+ and a separate checkout of
-[`couchmix/couchmix-launcher`](https://github.com/couchmix/couchmix-launcher)
+[`couchmix/couchmix`](https://github.com/couchmix/couchmix)
 at the full revision recorded in `.github/launcher-revision`. Run these
 commands from this repository. Adjust `LAUNCHER` for the checkout location.
 
 ```sh
-export LAUNCHER=../couchmix-launcher
+export LAUNCHER=../couchmix
 export PYTHONPATH="$LAUNCHER/console:$LAUNCHER/dev/catalog"
 python3 "$LAUNCHER/dev/catalog/publish.py" repos
 python3 "$LAUNCHER/dev/catalog/publish_itch.py" itch
