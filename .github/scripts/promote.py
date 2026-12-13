@@ -1,14 +1,17 @@
-"""Publish the exact checked artifact, with a required Actions status on its commit."""
+"""Fast-forward one verified snapshot without losing the sibling provider."""
 
 import base64
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
-NAME = "catalog-v1.json"
+FILES = {"github": "catalog-v1.json", "itch": "itch-v1.json"}
+KEYS = {"github": "repos", "itch": "itch"}
+MAX_BYTES = 2 << 20
 BRANCH = "refs/heads/published"
 REPO = "repos/couchmix/catalog/"
 
@@ -29,48 +32,106 @@ def heads(source):
     return refs.get(BRANCH)
 
 
-def generation(raw):
-    doc = json.loads(raw)
-    stamp = doc["generated_at"]
-    if type(doc["version"]) is not int or doc["version"] != 1 or type(stamp) is not int or stamp <= 0:
+def sha(value):
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{40}", value):
+        raise ValueError("Expected a full object SHA")
+    return value
+
+
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate publication metadata")
+    return result
+
+
+def generation(raw, provider):
+    if provider not in KEYS or len(raw) > MAX_BYTES:
+        raise ValueError("Invalid publication metadata")
+    doc = json.loads(raw, object_pairs_hook=unique)
+    key = KEYS[provider]
+    stamp = doc.get("generated_at") if isinstance(doc, dict) else None
+    if (type(stamp) is not int or not 0 < stamp < 2**63 or type(doc.get("version")) is not int
+            or doc["version"] != 1 or doc.keys() != {"version", "generated_at", key}
+            or not isinstance(doc.get(key), list)):
         raise ValueError("Invalid publication metadata")
     return stamp
 
 
-def promote(source, raw, digest, *, clock=time.time, sleep=time.sleep):
-    if hashlib.sha256(raw).hexdigest() != digest:
+def checked_base(parent, provider, stamp):
+    if parent is None:
+        return {}
+    base = sha(api("GET", "git/commits/" + sha(parent))["tree"]["sha"])
+    tree = api("GET", "git/trees/" + base)
+    # Only a complete tree can confirm the very first publication of one file.
+    # A missing response or an inaccessible old snapshot must fail closed.
+    if tree.get("truncated") is not False or tree.get("sha") != base or not isinstance(tree.get("tree"), list):
+        raise ValueError("Incomplete published tree")
+    for entry in tree["tree"]:
+        if entry["path"] != FILES[provider]:
+            continue
+        if (entry["type"] != "blob" or entry["mode"] != "100644"
+                or type(entry.get("size")) is not int or not 0 <= entry["size"] <= MAX_BYTES):
+            raise ValueError("Unexpected published file")
+        blob = api("GET", "git/blobs/" + sha(entry["sha"]))
+        if blob["encoding"] != "base64" or blob["sha"] != entry["sha"]:
+            raise ValueError("Unexpected published blob")
+        previous = base64.b64decode(blob["content"].replace("\n", ""), validate=True)
+        if len(previous) != entry["size"]:
+            raise ValueError("Unexpected published size")
+        if generation(previous, provider) >= stamp:
+            raise ValueError("This snapshot would reuse or roll back the publication time")
+    return {"base_tree": base}
+
+
+def promote(source, raw, digest, provider, *, clock=time.time, sleep=time.sleep):
+    sha(source)
+    if len(raw) > MAX_BYTES or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("Downloaded artifact differs from the checked snapshot")
-    stamp = generation(raw)
+    stamp = generation(raw, provider)
+    name = FILES[provider]
     ahead = stamp - clock()
     if 0 < ahead <= 5:
         sleep(ahead)
     if stamp > clock():
         raise ValueError("Future publication timestamp")
-    parent = heads(source)
-    base = {}
-    if parent:
-        previous = subprocess.run(["gh", "api", REPO + f"contents/{NAME}?ref={parent}",
-                                   "-H", "Accept: application/vnd.github.raw+json"],
-                                  check=True, stdout=subprocess.PIPE, timeout=45).stdout
-        if generation(previous) >= stamp:
-            raise ValueError("This snapshot would reuse or roll back the publication time")
-        base["base_tree"] = api("GET", "git/commits/" + parent)["tree"]["sha"]
-    # Create unreferenced Git objects first. Only the verified commit receives
-    # the status required by the published branch ruleset.
-    blob = api("POST", "git/blobs", content=base64.b64encode(raw).decode(), encoding="base64")
-    tree = api("POST", "git/trees", tree=[{"path": NAME, "mode": "100644", "type": "blob",
-                                           "sha": blob["sha"]}], **base)
-    commit = api("POST", "git/commits", message=f"Publish v1 from {source}",
-                 tree=tree["sha"], parents=[parent] if parent else [])["sha"]
-    if heads(source) != parent:
-        raise ValueError("Another publication won the race. Rebuild from current main.")
-    api("POST", "statuses/" + commit, state="success", context="Catalog publication",
-        description="Verified snapshot and source revision")
-    if parent:
-        api("PATCH", "git/refs/heads/published", sha=commit, force=False)
+
+    blob = None
+    for attempt in range(3):
+        if attempt:
+            sleep(attempt)
+        parent = heads(source)
+        base = checked_base(parent, provider, stamp)
+        # Build unreferenced objects first. Only the verified commit receives
+        # the status required by the published branch ruleset.
+        if blob is None:
+            blob = sha(api("POST", "git/blobs", content=base64.b64encode(raw).decode(), encoding="base64")["sha"])
+        tree = api("POST", "git/trees", tree=[{"path": name, "mode": "100644", "type": "blob",
+                                               "sha": blob}], **base)
+        commit = api("POST", "git/commits", message=f"Publish {name} from {source}",
+                     tree=sha(tree["sha"]), parents=[parent] if parent else [])["sha"]
+        sha(commit)
+        if heads(source) != parent:
+            continue
+        api("POST", "statuses/" + commit, state="success", context="Catalog publication",
+            description="Verified snapshot and source revision")
+        if heads(source) != parent:
+            continue
+        try:
+            if parent:
+                api("PATCH", "git/refs/heads/published", sha=commit, force=False)
+            else:
+                api("POST", "git/refs", ref=BRANCH, sha=commit)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            current = heads(source)
+            if current == parent:
+                raise
+            if current != commit:
+                continue
+        break
     else:
-        api("POST", "git/refs", ref=BRANCH, sha=commit)
-    message = f"Published {NAME} at {commit} from {source}, generated_at={stamp}"
+        raise ValueError("Publication race. Rebuild from current main.")
+    message = f"Published {name} at {commit} from {source}, generated_at={stamp}"
     print(message)
     if "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
@@ -78,4 +139,6 @@ def promote(source, raw, digest, *, clock=time.time, sleep=time.sleep):
 
 
 if __name__ == "__main__":
-    promote(os.environ["GITHUB_SHA"], Path("../snapshot", NAME).read_bytes(), os.environ["EXPECTED_DIGEST"])
+    provider = os.environ["PROVIDER"]
+    path = Path("../snapshot", FILES[provider])
+    promote(os.environ["GITHUB_SHA"], path.read_bytes(), os.environ["EXPECTED_DIGEST"], provider)
