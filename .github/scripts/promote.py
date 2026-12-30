@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 
 FILES = {"github": "catalog-v1.json", "itch": "itch-v1.json"}
@@ -14,14 +15,69 @@ KEYS = {"github": "repos", "itch": "itch"}
 MAX_BYTES = 2 << 20
 BRANCH = "refs/heads/published"
 REPO = "repos/couchmix/catalog/"
+STATUS = "Catalog publication"
+STATUS_WAITS = (1, 2, 4, 8, 15)
 
 
 def api(method, path, **fields):
     args = ["gh", "api", "--method", method, REPO + path]
     if fields:
         args += ["--input", "-"]
-    return json.loads(subprocess.run(args, input=json.dumps(fields).encode() if fields else None,
-                                     check=True, stdout=subprocess.PIPE, timeout=45).stdout)
+    result = subprocess.run(args, input=json.dumps(fields).encode() if fields else None,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45)
+    if result.stderr:
+        sys.stderr.write(result.stderr.decode("utf-8", errors="replace"))
+        sys.stderr.flush()
+    if result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, args, output=result.stdout, stderr=result.stderr)
+    return json.loads(result.stdout)
+
+
+def error_text(exc):
+    parts = []
+    if exc.output:
+        raw = exc.output.decode("utf-8", errors="replace") if isinstance(exc.output, bytes) else exc.output
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            parts.append(raw)
+        else:
+            message = body.get("message") if isinstance(body, dict) else None
+            parts.append(message if isinstance(message, str) else raw)
+    if exc.stderr:
+        parts.append(exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr)
+    return "\n".join(parts)
+
+
+def waiting_for_status(exc):
+    return f'Required status check "{STATUS}" is expected' in error_text(exc)
+
+
+def advance_ref(source, parent, commit, sleep):
+    # GitHub can briefly reject a ref update before a newly posted commit status
+    # is visible to the published branch ruleset.
+    for attempt, delay in enumerate((0, *STATUS_WAITS)):
+        if delay:
+            sleep(delay)
+        if heads(source) != parent:
+            return False
+        try:
+            if parent:
+                api("PATCH", "git/refs/heads/published", sha=commit, force=False)
+            else:
+                api("POST", "git/refs", ref=BRANCH, sha=commit)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            current = heads(source)
+            if current == commit:
+                return True
+            if current != parent:
+                return False
+            if (isinstance(exc, subprocess.CalledProcessError)
+                    and attempt < len(STATUS_WAITS)
+                    and waiting_for_status(exc)):
+                continue
+            raise
+        return True
 
 
 def heads(source):
@@ -113,22 +169,10 @@ def promote(source, raw, digest, provider, *, clock=time.time, sleep=time.sleep)
         sha(commit)
         if heads(source) != parent:
             continue
-        api("POST", "statuses/" + commit, state="success", context="Catalog publication",
+        api("POST", "statuses/" + commit, state="success", context=STATUS,
             description="Verified snapshot and source revision")
-        if heads(source) != parent:
-            continue
-        try:
-            if parent:
-                api("PATCH", "git/refs/heads/published", sha=commit, force=False)
-            else:
-                api("POST", "git/refs", ref=BRANCH, sha=commit)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            current = heads(source)
-            if current == parent:
-                raise
-            if current != commit:
-                continue
-        break
+        if advance_ref(source, parent, commit, sleep):
+            break
     else:
         raise ValueError("Publication race. Rebuild from current main.")
     message = f"Published {name} at {commit} from {source}, generated_at={stamp}"
