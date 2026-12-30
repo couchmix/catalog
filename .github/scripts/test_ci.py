@@ -334,6 +334,7 @@ class ItchValidation(unittest.TestCase):
 
 class Promotion(unittest.TestCase):
     def setUp(self):
+        self.real_api = promote.api
         self.api = self.enterContext(patch.object(promote, "api", side_effect=self.request))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.enterContext(patch.dict("os.environ", GITHUB_STEP_SUMMARY="/dev/null"))
@@ -509,3 +510,129 @@ class Promotion(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "tip of main"):
             self.invoke()
         self.assertFalse(any(c.args[1].startswith("git/refs") for c in self.api.call_args_list))
+
+    def test_retries_ref_update_while_required_status_propagates(self):
+        self.provider = "itch"
+        self.parent = MERGE
+        self.tree = {"catalog-v1.json": BLOB}
+        body = json.dumps({
+            "message": 'Repository rule violations found\n\nRequired status check "Catalog publication" is expected.\n',
+            "status": "422",
+        }).encode()
+        stderr = (b'gh: Repository rule violations found\n\n'
+                  b'Required status check "Catalog publication" is expected.\n\n (HTTP 422)\n')
+        failures = [
+            subprocess.CalledProcessError(1, "gh", output=body),
+            subprocess.CalledProcessError(1, "gh", stderr=stderr),
+        ]
+
+        def lagging(method, path, **fields):
+            if path == "git/refs/heads/published" and failures:
+                raise failures.pop(0)
+            return self.request(method, path, **fields)
+
+        self.api.side_effect = lagging
+        sleep = Mock()
+        self.invoke(sleep=sleep)
+        self.assertEqual([c.args for c in sleep.call_args_list], [(1,), (2,)])
+        calls = [c.args[:2] for c in self.api.call_args_list]
+        self.assertEqual(calls.count(("POST", "git/blobs")), 1)
+        self.assertEqual(calls.count(("POST", "git/trees")), 1)
+        self.assertEqual(calls.count(("POST", "git/commits")), 1)
+        self.assertEqual(calls.count(("POST", "statuses/" + BLOB)), 1)
+        self.assertEqual(calls.count(("PATCH", "git/refs/heads/published")), 3)
+
+        self.api.reset_mock()
+        self.parent = None
+        self.tree = {}
+        first_fail = [subprocess.CalledProcessError(1, "gh", output=body, stderr=stderr)]
+
+        def lagging_create(method, path, **fields):
+            if path == "git/refs" and first_fail:
+                raise first_fail.pop(0)
+            return self.request(method, path, **fields)
+
+        self.api.side_effect = lagging_create
+        sleep = Mock()
+        self.invoke(sleep=sleep)
+        self.assertEqual([c.args for c in sleep.call_args_list], [(1,)])
+        self.assertEqual(sum(c.args[:2] == ("POST", "git/refs") for c in self.api.call_args_list), 2)
+
+    def test_status_propagation_retry_respects_races_errors_and_bounds(self):
+        self.provider = "itch"
+        self.parent = MERGE
+        sibling = "e" * 40
+        pending = subprocess.CalledProcessError(
+            1, "gh", stderr=b'gh: Repository rule violations found\n\n'
+                            b'Required status check "Catalog publication" is expected.\n\n (HTTP 422)\n')
+
+        def sibling_during_wait(method, path, **fields):
+            if path == "git/refs/heads/published" and self.parent == MERGE:
+                raise pending
+            return self.request(method, path, **fields)
+
+        def advance_published(delay):
+            if self.parent == MERGE:
+                self.parent = sibling
+                self.tree = {"catalog-v1.json": BLOB}
+
+        self.api.side_effect = sibling_during_wait
+        sleep = Mock(side_effect=advance_published)
+        self.invoke(sleep=sleep)
+        self.assertEqual([c.kwargs["base_tree"] for c in self.api.call_args_list if c.args[1] == "git/trees"],
+                         [MERGE, sibling])
+        self.assertEqual([c.args for c in sleep.call_args_list], [(1,), (1,)])
+
+        self.api.reset_mock()
+        self.parent = MERGE
+        self.tree = {}
+        self.api.side_effect = sibling_during_wait
+        sleep = Mock(side_effect=lambda _: setattr(self, "tip", BLOB))
+        with self.assertRaisesRegex(ValueError, "tip of main"):
+            self.invoke(sleep=sleep)
+        self.assertEqual(sum(c.args[1] == "git/refs/heads/published" for c in self.api.call_args_list), 1)
+
+        self.tip = BASE
+        self.api.reset_mock()
+        other = subprocess.CalledProcessError(
+            1, "gh", stderr=b'gh: Required status check "Other check" is expected. (HTTP 422)\n')
+        for error in (other, subprocess.CalledProcessError(1, "gh")):
+            def fail_once(method, path, _error=error, **fields):
+                if path == "git/refs/heads/published":
+                    raise _error
+                return self.request(method, path, **fields)
+
+            self.api.side_effect = fail_once
+            sleep = Mock()
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.invoke(sleep=sleep)
+            sleep.assert_not_called()
+
+        self.api.reset_mock()
+        self.api.side_effect = sibling_during_wait
+        sleep = Mock()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.invoke(sleep=sleep)
+        self.assertEqual([c.args for c in sleep.call_args_list], [(delay,) for delay in promote.STATUS_WAITS])
+        self.assertEqual(sum(c.args[1] == "git/refs/heads/published" for c in self.api.call_args_list),
+                         len(promote.STATUS_WAITS) + 1)
+
+    def test_api_forwards_stderr_and_preserves_error_details(self):
+        body = json.dumps({
+            "message": 'Repository rule violations found\n\nRequired status check "Catalog publication" is expected.\n',
+            "status": "422",
+        }).encode()
+        stderr = (b'gh: Repository rule violations found\n\n'
+                  b'Required status check "Catalog publication" is expected.\n\n (HTTP 422)\n')
+        completed = subprocess.CompletedProcess(["gh"], 1, stdout=body, stderr=stderr)
+        captured = io.StringIO()
+        with patch.object(promote.subprocess, "run", return_value=completed), contextlib.redirect_stderr(captured):
+            with self.assertRaises(subprocess.CalledProcessError) as ctx:
+                self.real_api("PATCH", "git/refs/heads/published", sha=BLOB, force=False)
+        self.assertEqual(captured.getvalue(), stderr.decode())
+        self.assertEqual(ctx.exception.output, body)
+        self.assertEqual(ctx.exception.stderr, stderr)
+        self.assertTrue(promote.waiting_for_status(ctx.exception))
+        ok = subprocess.CompletedProcess(["gh"], 0, stdout=b'{"sha":"' + BLOB.encode() + b'"}', stderr=b"")
+        with patch.object(promote.subprocess, "run", return_value=ok):
+            self.assertEqual(self.real_api("GET", "git/commits/" + BLOB), {"sha": BLOB})
